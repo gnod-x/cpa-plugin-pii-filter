@@ -13,8 +13,10 @@ sensible y lo sustituye por marcadores (`[EMAIL]`, `[ID]`…) antes de que la pe
 
 ## Sobre este fork
 
-Es un fork de [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter) v0.3.0,
-mantenido por gnod-x. Cambios en la v0.4.1:
+Este fork de gnod-x parte de [helixnebulatech/cpa-plugin-pii-filter](https://github.com/helixnebulatech/cpa-plugin-pii-filter)
+v0.4.0, basado en rheodev/cpa-plugin-privacyfilter v0.3.0.
+La versión 0.4.1 añade caché acotada, idempotencia y correcciones de puntuación.
+Las funciones anteriores incluyen:
 
 - **Nuevo id `pii-filter`** (antes `privacyfilter`). La librería pasa a ser `pii-filter.so` / `.dylib` / `.dll` y el
   bloque de config `plugins.configs.pii-filter`. Para migrar, borra la librería antigua `privacyfilter` y renombra su
@@ -119,3 +121,8 @@ válida**. Los logs solo incluyen las rutas JSON redactadas (`messages[0].conten
    claves duplicadas se normalizan antes (gana la última) y se devuelven enteros, para que un duplicado no pueda
    colar texto sin filtrar. Los hosts más antiguos reciben el cuerpo completo reescrito.
 4. Si el cuerpo no es JSON, pasa sin cambios.
+
+## Licencias
+
+Se conservan los avisos MIT originales. Consulta [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+y descarga el paquete de licencias separado junto al ZIP de la biblioteca.

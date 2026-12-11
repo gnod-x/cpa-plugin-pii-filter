@@ -7,8 +7,10 @@ before the request is forwarded to an upstream provider.
 
 ## About this fork
 
-This is a fork of [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter) v0.3.0,
-maintained by gnod-x. Changes in v0.4.1:
+This gnod-x fork builds on [helixnebulatech/cpa-plugin-pii-filter](https://github.com/helixnebulatech/cpa-plugin-pii-filter)
+v0.4.0, which derives from rheodev/cpa-plugin-privacyfilter v0.3.0.
+Version 0.4.1 adds a bounded text cache, placeholder idempotence, and sentence
+punctuation fixes; see [CHANGELOG.md](CHANGELOG.md). Earlier features include:
 
 - **New plugin ID `pii-filter`** (was `privacyfilter`). The library is now `pii-filter.so` / `.dylib` / `.dll` and the
   config block is `plugins.configs.pii-filter`. Migrating: delete the old `privacyfilter` library and rename its config
@@ -334,3 +336,9 @@ rules/gitleaks.toml     Built-in detection rules
 - Original plugin: [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter)
 - Core filtering logic: [packyme/privacy-filter](https://github.com/packyme/privacy-filter)
 - Plugin runtime: [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
+
+## Licenses
+
+The plugin retains upstream MIT notices. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+for dependency licenses. Download the separate license bundle alongside the
+single-library platform ZIP when redistributing the plugin.

@@ -231,11 +231,18 @@ jobs:
       - build-freebsd
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout notices
+        uses: actions/checkout@v5
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      - name: Package license notices
+        run: |
+          python3 scripts/package-licenses.py --version "${GITHUB_REF_NAME#v}" --output dist
 
       - name: Publish GitHub release
         env:
