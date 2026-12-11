@@ -4,7 +4,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.4.0"
+var pluginVersion = "0.4.1"
 
 // buildPlugin parses the config and compiles the filter. pluginDir is only
 // set by hosts that send plugin_dir; it anchors relative gitleaks_toml paths.
@@ -17,6 +17,7 @@ func buildPlugin(configYAML []byte, pluginDir string) (pluginapi.Plugin, error) 
 	p := &privacyFilterPlugin{
 		cfg:       cfg,
 		pluginDir: pluginDir,
+		cache:     newRedactionCache(),
 	}
 
 	f, errFilter := newFilter(pluginDir, cfg)
@@ -37,8 +38,8 @@ func pluginMetadata() pluginapi.Metadata {
 	return pluginapi.Metadata{
 		Name:             pluginName,
 		Version:          pluginVersion,
-		Author:           "helixnebulatech",
-		GitHubRepository: "https://github.com/helixnebulatech/cpa-plugin-pii-filter",
+		Author:           "gnod-x",
+		GitHubRepository: "https://github.com/gnod-x/cpa-plugin-pii-filter",
 		ConfigFields: []pluginapi.ConfigField{
 			{
 				Name:        "gitleaks_toml",

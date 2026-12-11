@@ -2,13 +2,19 @@
 
 [English](README.md) | Español
 
+La versión 0.4.1 añade la caché LRU acotada, idempotencia para marcadores
+existentes y conservación de puntuación después de credenciales sin comillas.
+Las pruebas de Go y del ABI de CLIProxyAPI incluyen las rutas de contraseñas
+con contexto y las reglas de Gitleaks. Consulta [CHANGELOG.md](CHANGELOG.md)
+para ver los cambios de esta versión.
+
 Plugin nativo de filtro de privacidad para CLIProxyAPI v8. Intercepta las peticiones a los modelos, detecta texto
 sensible y lo sustituye por marcadores (`[EMAIL]`, `[ID]`…) antes de que la petición salga hacia el proveedor.
 
 ## Sobre este fork
 
 Es un fork de [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter) v0.3.0,
-mantenido por helixnebulatech. Cambios en la v0.4.0:
+mantenido por gnod-x. Cambios en la v0.4.1:
 
 - **Nuevo id `pii-filter`** (antes `privacyfilter`). La librería pasa a ser `pii-filter.so` / `.dylib` / `.dll` y el
   bloque de config `plugins.configs.pii-filter`. Para migrar, borra la librería antigua `privacyfilter` y renombra su
@@ -22,10 +28,10 @@ mantenido por helixnebulatech. Cambios en la v0.4.0:
   antes, para que no se pueda esconder PII en una clave repetida.
 - **PII en español e inglés.** El original solo cubría teléfonos y DNI chinos. Se añaden DNI/NIE, teléfonos de España,
   EE. UU. e internacionales, SSN, IBAN, tarjetas con espacios o guiones, IPv6, fechas de nacimiento, pasaporte, nº de la
-  Seguridad Social y contraseñas escritas en español o inglés (`contraseña es X`, `password is X`, `PIN: [SECRET]
-- **Correcciones.** Ahora se redactan las contraseñas débiles con etiqueta (`password: [SECRET]. Un email ya no se
+  Seguridad Social y contraseñas escritas en español o inglés (`contraseña es X`, `password is X`, `PIN: X`).
+- **Correcciones.** Ahora se redactan las contraseñas débiles con etiqueta (`password: secret`). Un email ya no se
   salta solo porque "ssh" aparezca antes en la línea. Las reglas de gitleaks sin `secretGroup` conservan el nombre de
-  la clave (`password: [SECRET] en vez de `[SECRET]`).
+  la clave (`password: secret` en vez de `[SECRET]`).
 - **Ruta de reglas.** El original buscaba `rules/gitleaks.toml` y las rutas relativas junto a la librería, pero
   CLIProxyAPI v8 carga los plugins desde una copia temporal, así que nunca los encontraba. Ahora `gitleaks_toml`
   acepta rutas absolutas, `~/…` o relativas al directorio de trabajo, y si está vacío se usan las reglas embebidas.
@@ -98,7 +104,7 @@ plugins:
 | `replacement_labels` | mapa   | `{}`        | Marcador por tipo; tiene prioridad sobre `replacement`.                      |
 
 Comprueba que está activo con `GET /v0/management/plugins` (`effective_enabled: true`) o en el log:
-`pluginhost: plugin registered plugin_id=pii-filter … version=0.4.0`.
+`pluginhost: plugin registered plugin_id=pii-filter … version=0.4.1`.
 
 Si una recarga en caliente trae una configuración inválida, el plugin la rechaza y **sigue filtrando con la última
 válida**. Los logs solo incluyen las rutas JSON redactadas (`messages[0].content`), nunca el texto.

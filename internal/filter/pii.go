@@ -68,13 +68,25 @@ func digitBounded(text string, start, end int) bool {
 	return true
 }
 
-// ipBounded 校验匹配两侧不是数字或点。
+// ipBounded rejects partial numeric/dotted tokens while allowing sentence-final
+// dots after a complete IPv4 address. Keep punctuation outside the redaction.
 func ipBounded(text string, start, end int) bool {
 	if start > 0 && (isDigit(text[start-1]) || text[start-1] == '.') {
 		return false
 	}
-	if end < len(text) && (isDigit(text[end]) || text[end] == '.') {
+	if end < len(text) && isDigit(text[end]) {
 		return false
+	}
+	if end < len(text) && text[end] == '.' {
+		next := end
+		for next < len(text) && text[next] == '.' {
+			next++
+		}
+		// A following label or numeric component is a larger dotted token,
+		// not sentence punctuation (for example 192.0.2.19.5 or .example).
+		if next < len(text) && (isAlnum(text[next]) || text[next] == '_' || text[next] == '-') {
+			return false
+		}
 	}
 	return true
 }

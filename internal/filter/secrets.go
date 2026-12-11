@@ -129,8 +129,26 @@ type secretRule struct {
 }
 
 type secretDetector struct {
-	rules   []secretRule
-	skipped int // 因正则语法不兼容被跳过的规则数（Go RE2 下通常为 0）
+	rules          []secretRule
+	skipped        int // 因正则语法不兼容被跳过的规则数（Go RE2 下通常为 0）
+	redactedLabels map[string]bool
+}
+
+// Ignore wrapping quotes and case, but keep brackets so bare credentials such
+// as "secret" cannot be confused with the placeholder "[SECRET]".
+func normalizeRedactedLabel(value string) string {
+	return strings.ToLower(strings.Trim(value, "\"'"))
+}
+
+func secretValueEnd(text string, start, end int) int {
+	// Preserve punctuation in unquoted prose. Inside matching quotes it is
+	// part of the credential and must be redacted along with the value.
+	quoted := start > 0 && end < len(text) &&
+		(text[start-1] == '\'' || text[start-1] == '"') && text[end] == text[start-1]
+	if quoted {
+		return end
+	}
+	return start + len(strings.TrimRight(text[start:end], ".!?！？:："))
 }
 
 // gitleaks.toml 的最小结构；未知字段（allowlist 等）会被忽略。
@@ -222,6 +240,10 @@ func (sd *secretDetector) detect(text string) []span {
 			if s < 0 || s >= e {
 				continue
 			}
+			e = secretValueEnd(text, s, e)
+			if s == e {
+				continue
+			}
 			if r.entropy > 0 && shannonEntropy(text[s:e]) < r.entropy {
 				continue // 复刻 gitleaks 的熵阈值，压低误报
 			}
@@ -242,7 +264,15 @@ func (sd *secretDetector) detect(text string) []span {
 	// 上下文口令：只脱掉 value（第 2 个分组）
 	for _, m := range reContextSecret.FindAllStringSubmatchIndex(text, -1) {
 		if len(m) >= 6 && m[4] >= 0 {
-			value := text[m[4]:m[5]]
+			start, end := m[4], m[5]
+			end = secretValueEnd(text, start, end)
+			if start == end {
+				continue
+			}
+			value := text[start:end]
+			if sd.redactedLabels[normalizeRedactedLabel(value)] {
+				continue
+			}
 			// 模板变量（${TOKEN} / {{ X }} 等）不是真值，跳过
 			if isTemplateVar(value) {
 				continue
@@ -253,7 +283,7 @@ func (sd *secretDetector) detect(text string) []span {
 				strings.Trim(value, "*xX.") == "" {
 				continue
 			}
-			spans = append(spans, span{m[4], m[5], "secret", "[SECRET]"})
+			spans = append(spans, span{start, end, "secret", "[SECRET]"})
 		}
 	}
 	// 高熵兜底

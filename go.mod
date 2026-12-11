@@ -1,4 +1,4 @@
-module github.com/helixnebulatech/cpa-plugin-pii-filter
+module github.com/gnod-x/cpa-plugin-pii-filter
 
 go 1.26.10
 

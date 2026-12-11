@@ -5,6 +5,37 @@ import (
 	"testing"
 )
 
+func TestContextSecretSentencePunctuation(t *testing.T) {
+	tests := []struct{ input, want string }{
+		{"password: fixture-pass.", "password: [SECRET]."},
+		{"password: fixture-pass!?", "password: [SECRET]!?"},
+		{"密码是 fixture-pass。下一句", "密码是 [SECRET]。下一句"},
+		{"password: fixture-pass！", "password: [SECRET]！"},
+		{"password: fixture.with.dots.", "password: [SECRET]."},
+		{"password: \"fixture-pass.\"", "password: \"[SECRET]\""},
+		{"password: 'fixture-pass!'.", "password: '[SECRET]'."},
+		{"password: [SECRET].", "password: [SECRET]."},
+		{"token: [REDACTED]!?", "token: [REDACTED]!?"},
+	}
+	for _, rules := range []string{"", "../../rules/gitleaks.toml"} {
+		f, err := New(rules, Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range tests {
+			t.Run(rules+"/"+tt.input, func(t *testing.T) {
+				got := f.Redact(tt.input)
+				if got.Redacted != tt.want {
+					t.Fatalf("got %q, want %q", got.Redacted, tt.want)
+				}
+				if again := f.Redact(got.Redacted); again.Hit || again.Redacted != tt.want {
+					t.Fatalf("redacted text must be idempotent: %+v", again)
+				}
+			})
+		}
+	}
+}
+
 func TestHasStrongSecretContext(t *testing.T) {
 	candidate := "key" + strings.Repeat("A", 20)
 	tests := []struct {

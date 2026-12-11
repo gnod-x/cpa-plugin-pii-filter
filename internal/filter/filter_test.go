@@ -82,6 +82,50 @@ func TestContextAPIKey(t *testing.T) {
 	}
 }
 
+func TestRedactedPlaceholdersAreIdempotent(t *testing.T) {
+	f, err := New("../../rules/gitleaks.toml", Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{
+		"password: [SECRET]",
+		"token=[SECRET]",
+		`api_key: "[SECRET]"`,
+		"token: [REDACTED]",
+	} {
+		result := f.Redact(input)
+		if result.Hit || result.Count != 0 || result.Redacted != input || len(result.Entities) != 0 {
+			t.Errorf("placeholder was not idempotent: %q -> %+v", input, result)
+		}
+	}
+	custom, err := New("../../rules/gitleaks.toml", Config{Replacement: "<MASKED>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := custom.Redact("password: <MASKED>")
+	if result.Hit || result.Count != 0 || result.Redacted != "password: <MASKED>" {
+		t.Fatalf("custom placeholder was not idempotent: %+v", result)
+	}
+}
+
+func TestBareLabelNamesAreStillSecrets(t *testing.T) {
+	f := newFilter(t)
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"password: secret", "password: [SECRET]"},
+		{`token: "email"`, `token: "[SECRET]"`},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			result := f.Redact(tc.input)
+			if !result.Hit || result.Count != 1 || result.Redacted != tc.want {
+				t.Fatalf("bare label credential was not redacted: %+v", result)
+			}
+		})
+	}
+}
+
 func TestEntropyFallback(t *testing.T) {
 	f := newFilter(t)
 	if got := redact(t, f, "临时凭证 aB3xK9pLmN2qR7sT5vW1zY 已生成"); !strings.Contains(got, "[SECRET]") {

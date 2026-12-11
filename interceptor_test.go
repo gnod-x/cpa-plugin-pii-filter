@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/helixnebulatech/cpa-plugin-pii-filter/internal/filter"
+	"github.com/gnod-x/cpa-plugin-pii-filter/internal/filter"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )

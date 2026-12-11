@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/helixnebulatech/cpa-plugin-pii-filter/internal/filter"
+	"github.com/gnod-x/cpa-plugin-pii-filter/internal/filter"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -16,6 +16,7 @@ type privacyFilterPlugin struct {
 	cfg       privacyFilterConfig
 	pluginDir string
 	filter    *filter.Filter
+	cache     *redactionCache
 	// bodyEdits reports whether the host applies RequestInterceptResponse.BodyEdits
 	// (schema 8+). Older hosts ignore them, so the full body is returned instead.
 	bodyEdits bool
@@ -109,7 +110,7 @@ func (p *privacyFilterPlugin) redactPayload(body []byte) (redactResult, error) {
 	if !ok {
 		return redactResult{}, nil
 	}
-	r := &redaction{filter: p.filter}
+	r := &redaction{filter: p.filter, cache: p.cache}
 	r.payload(payload, "")
 	if r.err != nil {
 		return redactResult{}, r.err
@@ -163,6 +164,7 @@ func applyBodyEdits(body []byte, edits []pluginapi.RequestBodyEdit) ([]byte, err
 // call arguments, function responses, files and images is left untouched.
 type redaction struct {
 	filter *filter.Filter
+	cache  *redactionCache
 	hits   []string
 	edits  []pluginapi.RequestBodyEdit
 	err    error
@@ -295,11 +297,11 @@ func (r *redaction) stringField(m map[string]any, key, path string) bool {
 
 // text redacts one string node and records an edit replacing its raw literal.
 func (r *redaction) text(node *jsonString, path string) bool {
-	result := r.filter.Redact(node.value)
-	if !result.Hit {
+	result := r.cache.redact(node.value, r.filter.Redact)
+	if !result.hit || result.redacted == node.value {
 		return false
 	}
-	literal, err := encodeJSONString(result.Redacted)
+	literal, err := encodeJSONString(result.redacted)
 	if err != nil {
 		r.err = fmt.Errorf("failed to encode redacted text at %s: %w", path, err)
 		return false

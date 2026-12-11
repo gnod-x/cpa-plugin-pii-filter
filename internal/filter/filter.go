@@ -70,6 +70,15 @@ func New(gitleaksTOML string, cfg Config) (*Filter, error) {
 	if err != nil {
 		return nil, err
 	}
+	sd.redactedLabels = make(map[string]bool)
+	for _, label := range []string{"[SECRET]", "[EMAIL]", "[PHONE]", "[ID]", "[IP]", "[BANK_CARD]", "[IBAN]", "[DOB]", "[REDACTED]", cfg.Replacement} {
+		if label != "" {
+			sd.redactedLabels[normalizeRedactedLabel(label)] = true
+		}
+	}
+	for _, label := range labels {
+		sd.redactedLabels[normalizeRedactedLabel(label)] = true
+	}
 	return &Filter{secrets: sd, replacement: cfg.Replacement, replacementLabels: labels}, nil
 }
 
@@ -112,8 +121,12 @@ func (f *Filter) render(text string, merged []span) Result {
 		prev = s.end
 	}
 	b.WriteString(text[prev:])
+	redacted := b.String()
+	if redacted == text {
+		return Result{Redacted: text, Entities: []Entity{}}
+	}
 	return Result{
-		Redacted: b.String(),
+		Redacted: redacted,
 		Hit:      true,
 		Count:    len(merged),
 		Entities: entities,

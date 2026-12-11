@@ -8,7 +8,7 @@ before the request is forwarded to an upstream provider.
 ## About this fork
 
 This is a fork of [rheodev/cpa-plugin-privacyfilter](https://github.com/rheodev/cpa-plugin-privacyfilter) v0.3.0,
-maintained by helixnebulatech. Changes in v0.4.0:
+maintained by gnod-x. Changes in v0.4.1:
 
 - **New plugin ID `pii-filter`** (was `privacyfilter`). The library is now `pii-filter.so` / `.dylib` / `.dll` and the
   config block is `plugins.configs.pii-filter`. Migrating: delete the old `privacyfilter` library and rename its config
@@ -22,10 +22,10 @@ maintained by helixnebulatech. Changes in v0.4.0:
   hide in a shadowed key.
 - **Spanish and English PII.** Upstream only covered Chinese phone and ID formats. Added DNI/NIE, Spanish, US, and
   international phones, US SSN, IBAN, grouped card numbers, IPv6, dates of birth, passport and social security numbers,
-  and Spanish/English password phrasing (`contraseña es X`, `password is X`, `PIN: [SECRET]
-- **Detection fixes.** Weak but explicitly labelled passwords (`password: [SECRET] are now redacted. Emails are no
+  and Spanish/English password phrasing (`contraseña es X`, `password is X`, `PIN: X`).
+- **Detection fixes.** Weak but explicitly labelled passwords (`password: secret`) are now redacted. Emails are no
   longer skipped just because "ssh" appears earlier on the line. Gitleaks rules without `secretGroup` keep the key name
-  (`password: [SECRET] instead of `[SECRET]`).
+  (`password: secret` instead of `[SECRET]`).
 - **Rules path.** Upstream looked for `rules/gitleaks.toml` and relative paths next to the library, but CLIProxyAPI v8
   loads plugins from a temporary shadow copy, so they were never found. `gitleaks_toml` now accepts absolute, `~/`,
   or working-directory-relative paths; empty means the embedded rules.
@@ -68,7 +68,7 @@ Typical use cases:
 Clone and build the plugin:
 
 ```bash
-git clone https://github.com/helixnebulatech/cpa-plugin-pii-filter.git
+git clone https://github.com/gnod-x/cpa-plugin-pii-filter.git
 cd cpa-plugin-pii-filter
 
 make build
@@ -110,7 +110,7 @@ Plugin metadata:
 
 - Name: `pii-filter`
 - Capability: `RequestInterceptor`
-- Author: `helixnebulatech`
+- Author: `gnod-x`
 
 ## Configuration
 
@@ -279,6 +279,34 @@ gitleaks_toml: ~/.cli-proxy-api/gitleaks.toml
 Relative paths are resolved from the CLIProxyAPI working directory, so prefer absolute or `~/` paths.
 
 ## Development
+
+### Release `0.4.1`
+
+The library in `dist/pii-filter.so` adds a SHA-256 LRU cache for text fields
+between 4096 and 1048576 bytes. Each plugin configuration gets its own cache,
+limited to 64 entries and 4 MiB of redacted text. Cache keys contain the byte
+length and digest; clean entries retain no input text. A mutex protects LRU
+lookups and updates.
+
+Placeholder comparison preserves brackets and ignores surrounding quotes and
+case. Existing `[SECRET]`, `[REDACTED]`, built-in labels and configured replacement
+labels remain unchanged. Bare values such as `password: secret` and
+`token: "email"` are still redacted. Unchanged results produce no body edits or
+redaction log in either request hook.
+
+Sentence punctuation is preserved for unquoted credentials in both contextual
+and Gitleaks rules. Punctuation inside matching quotes remains part of the
+credential and is redacted; internal dots do not expose a suffix. Already
+redacted labels followed by punctuation remain idempotent.
+
+The release test suite covers the bounded cache, placeholder idempotence,
+sentence punctuation, Chat/Responses interception, and in-place body edits. It
+does not include production configuration, request logs, credentials, or
+external model calls.
+
+Builds require Go 1.26.10+ and CGO. Run `go test ./...`, `go vet ./...`, and
+`make build VERSION=0.4.1`. Create the matching `v0.4.1` tag to publish the
+platform library archives through GitHub Actions.
 
 Common commands:
 

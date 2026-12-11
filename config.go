@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/helixnebulatech/cpa-plugin-pii-filter/internal/filter"
+	"github.com/gnod-x/cpa-plugin-pii-filter/internal/filter"
 
 	"gopkg.in/yaml.v3"
 )
