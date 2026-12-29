@@ -38,7 +38,7 @@ func TestPhoneCN(t *testing.T) {
 
 func TestIDCard(t *testing.T) {
 	f := newFilter(t)
-	if got := redact(t, f, "身份证号 11010519900307743X 务必保密"); !strings.Contains(got, "[ID]") {
+	if got := redact(t, f, "身份证号 110105199003077438 务必保密"); !strings.Contains(got, "[ID]") {
 		t.Errorf("身份证未脱敏: %q", got)
 	}
 }

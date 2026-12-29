@@ -1,9 +1,62 @@
 package filter
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRuleAllowlistScopes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gitleaks.toml")
+	rules := `
+[allowlist]
+regexes = ['^GlobalOnly9$']
+stopwords = ['canary']
+
+[[rules]]
+id = "synthetic"
+regex = 'fixture:(?:allowed|plain):([A-Za-z0-9]+)'
+secretGroup = 1
+[[rules.allowlists]]
+regexes = ['^SafeWord$']
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = ['^fixture:allowed:']
+[[rules.allowlists]]
+stopwords = ['benign']
+
+[[rules]]
+id = "independent"
+regex = 'independent:([A-Za-z0-9]+)'
+`
+	if err := os.WriteFile(path, []byte(rules), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := New(path, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input, want string
+	}{
+		{"fixture:plain:SafeWord", "fixture:plain:SafeWord"},
+		{"fixture:allowed:RandomSeed9", "fixture:allowed:RandomSeed9"},
+		{"fixture:plain:MixedBenign9", "fixture:plain:MixedBenign9"},
+		{"fixture:plain:GlobalOnly9", "fixture:plain:[SECRET]"},
+		{"fixture:plain:CanarySeed9", "fixture:plain:[SECRET]"},
+		{"independent:SafeWord", "independent:[SECRET]"},
+		{"independent:MixedBenign9", "independent:[SECRET]"},
+	} {
+		got := f.Redact(tc.input)
+		if got.Redacted != tc.want || got.Hit != (tc.input != tc.want) {
+			t.Errorf("allowlist scope changed %q to %q, want %q", tc.input, got.Redacted, tc.want)
+		}
+		if next := f.Redact(got.Redacted); next.Hit || next.Redacted != tc.want {
+			t.Error("second pass changed output")
+		}
+	}
+}
 
 func TestContextSecretSentencePunctuation(t *testing.T) {
 	tests := []struct{ input, want string }{

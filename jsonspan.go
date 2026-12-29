@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
+	"unsafe"
 )
 
 // jsonString is a decoded JSON string together with the byte range of its raw
@@ -153,15 +155,23 @@ func (p *spanParser) array(depth int) (any, error) {
 
 func (p *spanParser) str() (*jsonString, error) {
 	start := p.pos
+	escaped := false
 	p.pos++ // opening quote
 	for p.pos < len(p.data) {
 		switch p.data[p.pos] {
 		case '\\':
+			escaped = true
 			p.pos += 2
 		case '"':
 			p.pos++
 			var s string
-			if err := json.Unmarshal(p.data[start:p.pos], &s); err != nil {
+			if !escaped && utf8.Valid(p.data[start+1:p.pos-1]) {
+				// The immutable request owns these bytes until redaction returns.
+				// Clean cache entries keep only hashes; hit entries own their
+				// replacement, so no borrowed source text escapes this call.
+				text := p.data[start+1 : p.pos-1]
+				s = unsafe.String(unsafe.SliceData(text), len(text))
+			} else if err := json.Unmarshal(p.data[start:p.pos], &s); err != nil {
 				return nil, err
 			}
 			return &jsonString{value: s, start: start, end: p.pos}, nil

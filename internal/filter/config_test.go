@@ -47,7 +47,7 @@ func TestDefaultLabelsAndStableTypes(t *testing.T) {
 	for _, tt := range []struct{ text, entityType, label, original string }{
 		{"邮箱 a@b.com", "email", "[EMAIL]", "a@b.com"},
 		{"手机 13812345678", "phone", "[PHONE]", "13812345678"},
-		{"身份证 11010519900307743X", "id", "[ID]", "11010519900307743X"},
+		{"身份证 110105199003077438", "id", "[ID]", "110105199003077438"},
 		{"卡号 4111111111111111", "bank_card", "[BANK_CARD]", "4111111111111111"},
 		{"地址 192.168.1.2", "ip", "[IP]", "192.168.1.2"},
 		{"密码是 Hunter2xy", "secret", "[SECRET]", "Hunter2xy"},
@@ -163,7 +163,7 @@ func TestArbitraryEntityTypeRendering(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res := f.render(text, spans)
+			res := f.render(text, spans, false)
 			if res.Redacted != "前缀🙂 "+tt.label+" 后缀" || !res.Hit || res.Count != 1 {
 				t.Errorf("unexpected render result: %+v", res)
 			}
@@ -174,7 +174,7 @@ func TestArbitraryEntityTypeRendering(t *testing.T) {
 	}
 }
 
-func TestMergeSpansPreservesOverlapSelection(t *testing.T) {
+func TestMergeSpansUnionsOverlaps(t *testing.T) {
 	spans := []span{
 		{start: 6, end: 9, entityType: "later", defaultLabel: "<later>"},
 		{start: 0, end: 2, entityType: "short", defaultLabel: "<short>"},
@@ -186,9 +186,7 @@ func TestMergeSpansPreservesOverlapSelection(t *testing.T) {
 		{start: 9, end: 10, entityType: "adjacent", defaultLabel: "<adjacent>"},
 	}
 	want := []span{
-		{start: 0, end: 5, entityType: "first", defaultLabel: "<first>"},
-		{start: 6, end: 9, entityType: "later", defaultLabel: "<later>"},
-		{start: 9, end: 10, entityType: "adjacent", defaultLabel: "<adjacent>"},
+		{start: 0, end: 10, entityType: "first", defaultLabel: "<first>"},
 	}
 	if got := mergeSpans(spans); !reflect.DeepEqual(got, want) {
 		t.Fatalf("selected spans = %+v, want %+v", got, want)

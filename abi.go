@@ -48,6 +48,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"unsafe"
@@ -66,6 +67,12 @@ var privacyFilterABIState = struct {
 }{}
 
 const maxCGoBytesLen = C.size_t(1<<31 - 1)
+
+var initialRuntimeLimit = debug.SetMemoryLimit(-1)
+
+// Include decoding in the short scan lock so queued calls do not each own a
+// decoded history. Upstream execution and SSE never hold this lock.
+var requestDecodeMu sync.Mutex
 
 type abiEnvelope struct {
 	OK     bool            `json:"ok"`
@@ -98,7 +105,8 @@ type abiRegistration struct {
 }
 
 type abiCapabilities struct {
-	RequestInterceptor bool `json:"request_interceptor"`
+	RequestInterceptor     bool `json:"request_interceptor"`
+	RequestLifecyclePlugin bool `json:"request_lifecycle_plugin"`
 }
 
 type abiHostLogRequest struct {
@@ -230,7 +238,9 @@ func PrivacyFilterPluginCall(method *C.char, request *C.uint8_t, requestLen C.si
 			writeABIResponse(response, abiErrorEnvelope("request_too_large", "request payload is too large"))
 			return 0
 		}
-		requestBytes = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
+		// The host keeps its immutable C buffer alive until this call returns.
+		// JSON decoding owns all values retained by the plugin.
+		requestBytes = unsafe.Slice((*byte)(unsafe.Pointer(request)), int(requestLen))
 	}
 	raw, errHandle := handlePrivacyFilterABIMethod(context.Background(), C.GoString(method), requestBytes)
 	if errHandle != nil {
@@ -269,8 +279,19 @@ func handlePrivacyFilterABIMethod(ctx context.Context, method string, request []
 		return nil, errPlugin
 	}
 	defer done()
+	if method == pluginabi.MethodRequestInterceptBefore || method == pluginabi.MethodRequestInterceptAfter {
+		requestDecodeMu.Lock()
+		defer requestDecodeMu.Unlock()
+		defer p.reclaimRequestMemory()
+	}
 
 	switch method {
+	case pluginabi.MethodRequestComplete:
+		var req pluginapi.RequestCompletion
+		if err := json.Unmarshal(request, &req); err != nil {
+			return nil, err
+		}
+		return abiOKEnvelopeWithError(struct{}{}, p.HandleRequestComplete(ctx, req))
 	case pluginabi.MethodRequestInterceptBefore:
 		var req abiRequestInterceptRequest
 		if errDecode := json.Unmarshal(request, &req); errDecode != nil {
@@ -317,6 +338,11 @@ func handlePrivacyFilterRegister(ctx context.Context, method string, request []b
 		return nil, fmt.Errorf("pii-filter plugin registration returned invalid interceptor")
 	}
 	p.bodyEdits = schemaVersion >= pluginabi.SchemaVersionRequestInterceptorBodyPatch
+	limit := initialRuntimeLimit
+	if p.cfg.MemoryLimitMiB > 0 {
+		limit = int64(p.cfg.MemoryLimitMiB) << 20
+	}
+	debug.SetMemoryLimit(limit)
 	privacyFilterABIState.Lock()
 	privacyFilterABIState.plugin = p
 	privacyFilterABIState.shuttingDown = false
@@ -339,7 +365,7 @@ func newABIRegistration(metadata pluginapi.Metadata, schemaVersion uint32) abiRe
 	return abiRegistration{
 		SchemaVersion: schemaVersion,
 		Metadata:      metadata,
-		Capabilities:  abiCapabilities{RequestInterceptor: true},
+		Capabilities:  abiCapabilities{RequestInterceptor: true, RequestLifecyclePlugin: true},
 	}
 }
 

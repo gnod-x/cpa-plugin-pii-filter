@@ -1,9 +1,10 @@
 PLUGIN_NAME ?= pii-filter
-VERSION ?= 0.4.1
+VERSION ?= 0.4.2-local.4
 BUILD_DIR ?= .
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)
 GO_LDFLAGS ?= -s -w -X main.pluginVersion=$(VERSION)
+GO_MOD_FLAGS := $(if $(wildcard vendor),-mod=vendor)
 
 EXT_linux = so
 EXT_freebsd = so
@@ -18,7 +19,7 @@ GITLEAKS_RULES_URL ?= https://raw.githubusercontent.com/gitleaks/gitleaks/master
 
 build:
 	mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -buildmode=c-shared -ldflags "$(GO_LDFLAGS)" -o $(PLUGIN_OUTPUT) .
+	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build $(GO_MOD_FLAGS) -trimpath -buildmode=c-shared -ldflags "$(GO_LDFLAGS)" -o $(PLUGIN_OUTPUT) .
 	rm -f $(PLUGIN_HEADER)
 
 clean:

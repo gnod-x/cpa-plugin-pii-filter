@@ -4,7 +4,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.4.1"
+var pluginVersion = "0.4.2-local.4"
 
 // buildPlugin parses the config and compiles the filter. pluginDir is only
 // set by hosts that send plugin_dir; it anchors relative gitleaks_toml paths.
@@ -29,7 +29,8 @@ func buildPlugin(configYAML []byte, pluginDir string) (pluginapi.Plugin, error) 
 	return pluginapi.Plugin{
 		Metadata: pluginMetadata(),
 		Capabilities: pluginapi.Capabilities{
-			RequestInterceptor: p,
+			RequestInterceptor:     p,
+			RequestLifecyclePlugin: p,
 		},
 	}, nil
 }
@@ -41,6 +42,9 @@ func pluginMetadata() pluginapi.Metadata {
 		Author:           "gnod-x",
 		GitHubRepository: "https://github.com/gnod-x/cpa-plugin-pii-filter",
 		ConfigFields: []pluginapi.ConfigField{
+			{Name: "redact_tool_data", Type: pluginapi.ConfigFieldTypeBoolean, Default: false, Description: "Scan string leaves in unsigned tool arguments/results. Preserve keys, IDs, numeric types, signatures and image/file data."},
+			{Name: "memory_limit_mib", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Soft memory target for this plugin's Go runtime; zero restores its startup setting. Does not cap container RSS."},
+			{Name: "allowed_ips", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Exact infrastructure IP addresses to keep in text; no CIDR ranges. Explicit credentials still redact."},
 			{
 				Name:        "gitleaks_toml",
 				Type:        pluginapi.ConfigFieldTypeString,

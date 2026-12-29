@@ -3,13 +3,16 @@
 English | [Español](README.es.md)
 
 A native privacy filter plugin for CLIProxyAPI v8. It intercepts model requests, detects sensitive text, and redacts it
-before the request is forwarded to an upstream provider.
+before the request is forwarded to an upstream provider. Version `0.4.2-local.4` preserves common identifiers,
+shell mounts and code placeholders while redacting credential values. Log paths mask untrusted structured-tool keys
+and use bounded path samples. With `redact_tool_data: true`, it also scans supported unsigned
+structured tool arguments and results while preserving tool identity and scalar types.
 
 ## About this fork
 
 This gnod-x fork builds on [helixnebulatech/cpa-plugin-pii-filter](https://github.com/helixnebulatech/cpa-plugin-pii-filter)
 v0.4.0, which derives from rheodev/cpa-plugin-privacyfilter v0.3.0.
-Version 0.4.1 adds a bounded text cache, placeholder idempotence, and sentence
+Unreleased changes cover custom tool outputs, complete quoted credentials, overlap unions, exact IP exemptions and optional memory targets. Version 0.4.1 added a bounded text cache, placeholder idempotence, and sentence
 punctuation fixes; see [CHANGELOG.md](CHANGELOG.md). Earlier features include:
 
 - **New plugin ID `pii-filter`** (was `privacyfilter`). The library is now `pii-filter.so` / `.dylib` / `.dll` and the
@@ -142,6 +145,7 @@ plugins:
     pii-filter:
       enabled: true
       gitleaks_toml: ""        # Empty uses the embedded rules
+      redact_tool_data: true # Optional scan of unsigned structured tool data
       skip_models:
         - gpt-4
       skip_formats:
@@ -152,6 +156,9 @@ Plugin fields:
 
 | Field           | Type   | Default | Description                                                                            |
 |-----------------|--------|---------|----------------------------------------------------------------------------------------|
+| `allowed_ips` | array | `[]` | Exact infrastructure IP addresses to preserve. CIDRs are rejected; explicit credential contexts still redact. |
+| `redact_tool_data` | boolean | `false` | Opt in to scanning supported unsigned structured tool arguments and results. Tool names, IDs, keys, numbers, and booleans are preserved. |
+| `memory_limit_mib` | integer | `0` | Optional soft target for this library's Go runtime. Zero restores its startup target; this is not a process RSS cap. |
 | `gitleaks_toml` | string | `""`    | Custom gitleaks rule file: absolute, `~/…`, or relative to the CLIProxyAPI working directory. |
 | `skip_models`   | array  | `[]`    | Models that should skip redaction.                                                     |
 | `skip_formats`  | array  | `[]`    | Source formats that should skip redaction.                                             |
@@ -159,6 +166,8 @@ Plugin fields:
 | `replacement_labels` | map | `{}` | Per-type labels keyed by type ID (`email`, `phone`, `id`, `iban`, `bank_card`, `ip`, `dob`, `secret`); they win over `replacement`. |
 
 When `gitleaks_toml` is empty the plugin uses the rules embedded in the binary at build time.
+Rule-level allowlists support secret and match regex targets and stopwords. Global allowlists are ignored.
+Generic API key stopwords only match the complete value. AWS access IDs with a documentation-style suffix are still redacted.
 
 ### Invalid configuration
 
@@ -175,6 +184,8 @@ Plugin logs go through the host's `host.log` callback, so they follow CLIProxyAP
 carry the request ID. Each interception pass that redacts something produces one line listing the JSON paths of the redacted fields, for
 example `privacy filter redacted 2 field(s): messages[0].content, system`. Request text is never logged.
 
+For structured tool payloads, untrusted object keys are replaced with `*` in log paths, and at most 12 paths are logged per interception. Values and request bodies are not included in these summaries.
+
 ## How It Works
 
 The plugin registers a `request_interceptor` with the schema version the host announces in `plugin.register`
@@ -185,15 +196,15 @@ duplicate cannot smuggle text past the filter. Older hosts receive the full rewr
 
 The plugin redacts in both the before-auth and after-auth request interception hooks. Both see the client-format
 body (before executor translation). The after-auth pass catches text that other plugins add later in the chain, for
-example a lower-priority before-auth interceptor or a higher-priority after-auth interceptor. Redaction is
-idempotent, so text that is already clean produces no new hits.
+example a lower-priority before-auth interceptor or a higher-priority after-auth interceptor. Supported regression cases are stable on repeat scans. Regex filtering is heuristic; arbitrary custom replacement labels or unseen text can require further review.
 
 1. Checks `skip_models` and `skip_formats`.
 2. Parses the request body as JSON.
-3. Redacts every supported prompt field (see the table below).
-4. Edits free-form text only.
-5. Replaces detected sensitive data with placeholders.
-6. Leaves the request unchanged if parsing fails or no supported field is found.
+3. Serializes the parse/scan phase to bound simultaneous heaps.
+4. Redacts every supported prompt field (see the table below).
+5. Edits free-form text only.
+6. Replaces detected sensitive data with placeholders.
+7. Leaves the request unchanged if parsing fails or no supported field is found.
 
 Redacted fields by client format:
 
@@ -201,14 +212,18 @@ Redacted fields by client format:
 |-------------------------|----------------------------------------------------------------------------------------------------|
 | OpenAI Chat             | `messages[].content` (string or `text` parts)                                                      |
 | OpenAI image / video    | `prompt` (string or list of strings) of image and video generation requests                        |
-| OpenAI Responses        | `instructions`, `input` (string), `input[].content`, `function_call_output` `output`               |
+| OpenAI Responses        | `instructions`, `input` (string), `input[].content`, `function_call_output` / `custom_tool_call_output` `output` (string or text parts), `agent_message.text`               |
 | Claude                  | `system`, `messages[].content` text blocks, `tool_result` content                                  |
 | Gemini                  | `systemInstruction` / `system_instruction` and `contents[].parts[].text`                           |
 | Gemini CLI              | The same Gemini fields inside the top-level `request` object                                       |
 
-Left untouched on purpose: tool call arguments (`function_call.arguments`, Claude `tool_use.input`, Gemini
-`functionCall` / `functionResponse`), images, files, Claude `thinking` blocks, and Gemini parts marked
-`thought: true` (their text is bound to a `thoughtSignature`, so editing it would make the upstream reject the request).
+Structured tool data is opt-in. With `redact_tool_data: true`, supported OpenAI Chat/Responses, Claude, and Gemini tool
+arguments and results are scanned recursively, including JSON arguments embedded as strings. Tool names, call IDs, JSON
+keys, and numeric/boolean values remain unchanged. Without the option, these structures pass through untouched.
+
+Images, files, Claude `thinking` blocks, and Gemini parts marked `thought: true` remain untouched even when the option is
+enabled; their content may be opaque or bound to a `thoughtSignature`. Unknown tool schemas and non-text payloads are not
+covered by this text filter.
 
 OpenAI Completions requests are covered through `messages`: the host converts them to chat completions before
 interceptors run.
@@ -281,6 +296,10 @@ gitleaks_toml: ~/.cli-proxy-api/gitleaks.toml
 Relative paths are resolved from the CLIProxyAPI working directory, so prefer absolute or `~/` paths.
 
 ## Development
+
+The local 0.4.2 build can enable `redact_tool_data` for supported unsigned structured tool payloads. It preserves
+identifiers, keys, and non-string scalar values, and skips signed or opaque content. The ABI regression suite covers all
+supported protocol shapes and repeat-scan behavior.
 
 ### Release `0.4.1`
 

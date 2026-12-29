@@ -2,14 +2,20 @@
 
 [English](README.md) | Español
 
-La versión 0.4.1 añade la caché LRU acotada, idempotencia para marcadores
-existentes y conservación de puntuación después de credenciales sin comillas.
-Las pruebas de Go y del ABI de CLIProxyAPI incluyen las rutas de contraseñas
-con contexto y las reglas de Gitleaks. Consulta [CHANGELOG.md](CHANGELOG.md)
-para ver los cambios de esta versión.
+La versión local 0.4.2-local.4 conserva identificadores comunes, montajes de shell y
+variables de plantilla, y sigue ocultando los valores de credenciales.
+Las listas de excepciones se aplican a cada regla de Gitleaks. La lista global se ignora.
+El filtro también oculta las claves JSON no confiables en
+las rutas de log y limita la cantidad de rutas registradas. La versión local
+0.4.2 añade el escaneo opcional de argumentos y resultados
+estructurados de herramientas sin firma mediante `redact_tool_data: true`.
+Conserva nombres, identificadores, claves JSON y tipos numéricos o booleanos;
+omite contenido firmado u opaco. Consulta [CHANGELOG.md](CHANGELOG.md) para
+ver los cambios y sus límites.
 
 Plugin nativo de filtro de privacidad para CLIProxyAPI v8. Intercepta las peticiones a los modelos, detecta texto
 sensible y lo sustituye por marcadores (`[EMAIL]`, `[ID]`…) antes de que la petición salga hacia el proveedor.
+Con `redact_tool_data: true`, también puede escanear datos estructurados de herramientas sin firma en formatos compatibles.
 
 ## Sobre este fork
 
@@ -57,9 +63,10 @@ Las funciones anteriores incluyen:
 No detecta: nombres, direcciones postales, datos de salud o financieros en texto libre, emails ofuscados
 (`a [arroba] b`) ni texto dentro de imágenes o ficheros. Es un filtro de expresiones regulares, no un modelo NER.
 
-Campos de la petición que **no** se filtran a propósito: argumentos de llamadas a herramientas
-(`tool_use.input`, `function_call.arguments`, `functionCall`/`functionResponse` de Gemini), bloques `thinking`,
-imágenes y ficheros.
+Los argumentos y resultados estructurados de herramientas no se escanean por defecto. Con `redact_tool_data: true`,
+se recorren valores de texto en estructuras compatibles de OpenAI Chat/Responses, Claude y Gemini; se conservan nombres,
+IDs, claves JSON y valores numéricos o booleanos. Las imágenes, ficheros y bloques `thinking` firmados siguen intactos.
+El filtro es heurístico y no garantiza detectar texto ofuscado, esquemas desconocidos ni contenido no textual.
 
 ## Compilar
 
@@ -89,6 +96,7 @@ plugins:
     pii-filter:
       enabled: true
       priority: 100
+      redact_tool_data: true  # Escanea argumentos/resultados estructurados sin firma
       # skip_models: [gpt-4]
       # skip_formats: [openai]
       # replacement: "[REDACTADO]"
@@ -99,6 +107,7 @@ plugins:
 
 | Campo                | Tipo   | Por defecto | Descripción                                                                  |
 |----------------------|--------|-------------|------------------------------------------------------------------------------|
+| `redact_tool_data`  | boolean | `false`       | Activa el escaneo de argumentos/resultados estructurados sin firma en formatos compatibles. Conserva nombres, IDs, claves y escalares no textuales. |
 | `gitleaks_toml`      | string | `""`        | Fichero de reglas propio: absoluto, `~/…` o relativo al directorio de trabajo de CLIProxyAPI. Vacío usa las reglas embebidas. |
 | `skip_models`        | array  | `[]`        | Modelos que no se filtran.                                                   |
 | `skip_formats`       | array  | `[]`        | Formatos de origen que no se filtran (`openai`, `openai-response`, `claude`, `gemini`, `gemini-cli`…). |
@@ -106,7 +115,7 @@ plugins:
 | `replacement_labels` | mapa   | `{}`        | Marcador por tipo; tiene prioridad sobre `replacement`.                      |
 
 Comprueba que está activo con `GET /v0/management/plugins` (`effective_enabled: true`) o en el log:
-`pluginhost: plugin registered plugin_id=pii-filter … version=0.4.1`.
+`pluginhost: plugin registered plugin_id=pii-filter … version=0.4.2-local.4`.
 
 Si una recarga en caliente trae una configuración inválida, el plugin la rechaza y **sigue filtrando con la última
 válida**. Los logs solo incluyen las rutas JSON redactadas (`messages[0].content`), nunca el texto.

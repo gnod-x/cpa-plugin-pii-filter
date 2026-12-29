@@ -3,6 +3,7 @@ package main
 import (
 	"container/list"
 	"crypto/sha256"
+	"strings"
 	"sync"
 
 	"github.com/gnod-x/cpa-plugin-pii-filter/internal/filter"
@@ -18,6 +19,7 @@ const (
 type redactionKey struct {
 	length int
 	sum    [32]byte
+	diff   bool // The same bytes can have different meanings in a patch and plain text.
 }
 
 // Neither the key nor a clean result retains the unredacted input text.
@@ -56,6 +58,9 @@ func (c *redactionCache) get(key redactionKey) (cachedRedaction, bool) {
 func (c *redactionCache) put(key redactionKey, value cachedRedaction) {
 	if !value.hit {
 		value.redacted = ""
+	} else {
+		// Own cached output even when a detector returned a substring.
+		value.redacted = strings.Clone(value.redacted)
 	}
 	if len(value.redacted) > maxCachedBytes {
 		return
@@ -80,10 +85,14 @@ func (c *redactionCache) put(key redactionKey, value cachedRedaction) {
 }
 
 func (c *redactionCache) redact(text string, scan func(string) filter.Result) cachedRedaction {
+	return c.redactField(text, false, scan)
+}
+
+func (c *redactionCache) redactField(text string, diff bool, scan func(string) filter.Result) cachedRedaction {
 	eligible := c != nil && len(text) >= minCacheTextBytes && len(text) <= maxCacheTextBytes
 	var key redactionKey
 	if eligible {
-		key = redactionKey{length: len(text), sum: sha256.Sum256([]byte(text))}
+		key = redactionKey{length: len(text), sum: sha256.Sum256([]byte(text)), diff: diff}
 		if result, ok := c.get(key); ok {
 			return result
 		}

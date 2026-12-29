@@ -3,6 +3,7 @@ package filter
 import (
 	"regexp"
 	"strings"
+	"time"
 )
 
 // 结构化 PII 正则。Go 的 regexp 是 RE2，不支持前后向断言，
@@ -108,6 +109,67 @@ func luhnValid(num string) bool {
 	return sum%10 == 0
 }
 
+// bankCardValid deliberately accepts only the documented IIN/length families.
+// Luhn alone accepts about one tenth of timestamps and arbitrary numeric IDs.
+func bankCardValid(num string) bool {
+	n := len(num)
+	if n < 13 || n > 19 {
+		return false
+	}
+	for i := range num {
+		if !isDigit(num[i]) {
+			return false
+		}
+	}
+	p2 := int(num[0]-'0')*10 + int(num[1]-'0')
+	p3 := p2*10 + int(num[2]-'0')
+	p4 := p3*10 + int(num[3]-'0')
+	issuer := (num[0] == '4' && (n == 13 || n == 16 || n == 19)) || // Visa
+		(n == 16 && (p2 >= 51 && p2 <= 55 || p4 >= 2221 && p4 <= 2720)) || // Mastercard
+		(n == 15 && (p2 == 34 || p2 == 37)) || // Amex
+		(n >= 16 && (p4 == 6011 || p3 >= 644 && p3 <= 649 || p2 == 65)) || // Discover
+		(n >= 16 && p4 >= 3528 && p4 <= 3589) || // JCB
+		(n >= 16 && p2 == 62) || // UnionPay
+		(n >= 14 && (p3 >= 300 && p3 <= 305 || p2 == 36 || p2 == 38 || p2 == 39)) // Diners
+	return issuer && luhnValid(num)
+}
+
+// idCardValid checks GB 11643-1999's province prefix, real birth date and MOD
+// 11-2 check character. It does not claim to validate a county's assignment.
+func idCardValid(num string, today time.Time) bool {
+	if len(num) != 18 {
+		return false
+	}
+	for i := 0; i < 17; i++ {
+		if !isDigit(num[i]) {
+			return false
+		}
+	}
+	switch num[:2] {
+	case "11", "12", "13", "14", "15", "21", "22", "23", "31", "32", "33", "34", "35", "36", "37",
+		"41", "42", "43", "44", "45", "46", "50", "51", "52", "53", "54", "61", "62", "63", "64", "65", "71", "81", "82", "91":
+	default:
+		return false
+	}
+	birth := num[6:14]
+	if birth < "19000101" || birth > today.Format("20060102") {
+		return false
+	}
+	if _, err := time.Parse("20060102", birth); err != nil {
+		return false
+	}
+	weights := [...]int{7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2}
+	sum := 0
+	for i, weight := range weights {
+		sum += int(num[i]-'0') * weight
+	}
+	check := num[17]
+	if check == 'x' {
+		check = 'X'
+	}
+	return check == "10X98765432"[sum%11]
+}
+
 // detectPII 返回结构化 PII 的命中区间。
 func detectPII(text string) []span {
 	var spans []span
@@ -127,8 +189,9 @@ func detectPII(text string) []span {
 			spans = append(spans, span{m[0], m[1], "phone", "[PHONE]"})
 		}
 	}
+	today := time.Now()
 	for _, m := range reIDCard.FindAllStringIndex(text, -1) {
-		if digitBounded(text, m[0], m[1]) {
+		if digitBounded(text, m[0], m[1]) && idCardValid(text[m[0]:m[1]], today) {
 			spans = append(spans, span{m[0], m[1], "id", "[ID]"})
 		}
 	}
@@ -138,7 +201,7 @@ func detectPII(text string) []span {
 		}
 	}
 	for _, m := range reBankCard.FindAllStringIndex(text, -1) {
-		if digitBounded(text, m[0], m[1]) && luhnValid(text[m[0]:m[1]]) {
+		if digitBounded(text, m[0], m[1]) && bankCardValid(text[m[0]:m[1]]) {
 			spans = append(spans, span{m[0], m[1], "bank_card", "[BANK_CARD]"})
 		}
 	}

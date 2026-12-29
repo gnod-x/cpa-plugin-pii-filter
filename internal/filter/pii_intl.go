@@ -24,8 +24,12 @@ var (
 	reSSN       = regexp.MustCompile(`[0-9]{3}-[0-9]{2}-[0-9]{4}`)
 	reIBAN      = regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?:[ -]?[A-Z0-9]){10,30}`)
 	// Card numbers written in groups: 4111 1111 1111 1111, 4111-1111-1111-1111.
-	reCardGrouped = regexp.MustCompile(`[0-9]{4}(?:[ -][0-9]{3,6}){2,4}`)
-	reIPv6        = regexp.MustCompile(`[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*`)
+	// Four-digit groups with a possibly shorter last group, Amex 4-6-5,
+	// or Diners 4-6-4. Check separator consistency outside RE2.
+	reCardGrouped = regexp.MustCompile(`(?:[0-9]{4}[ -]){3}(?:[0-9]{4}[ -][0-9]{1,3}|[0-9]{1,4})` +
+		`|3[47][0-9]{2}[ -][0-9]{6}[ -][0-9]{5}` +
+		`|3[0-9]{3}[ -][0-9]{6}[ -][0-9]{4}`)
+	reIPv6 = regexp.MustCompile(`[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*`)
 
 	// Keyword-anchored values. Only the value group (1) is redacted.
 	reDOB = regexp.MustCompile(`(?i)(?:fecha\s+de\s+nacimiento|f\.\s*nacimiento|nacid[oa]\s+el|date\s+of\s+birth|birth\s*date|\bdob\b|born\s+on)\s*[:=]?\s*` +
@@ -171,6 +175,7 @@ func trimTrailingSeparators(text string, start, end int) int {
 
 func detectIntlPII(text string) []span {
 	var spans []span
+	var mixedLuhnCards [][2]int
 	add := func(start, end int, entityType, label string) {
 		spans = append(spans, span{start, end, entityType, label})
 	}
@@ -196,8 +201,14 @@ func detectIntlPII(text string) []span {
 		}
 	}
 	for _, m := range reCardGrouped.FindAllStringIndex(text, -1) {
-		digits := digitsOf(text[m[0]:m[1]])
-		if digitBounded(text, m[0], m[1]) && len(digits) >= 13 && len(digits) <= 19 && luhnValid(digits) {
+		raw := text[m[0]:m[1]]
+		if strings.Contains(raw, " ") && strings.Contains(raw, "-") {
+			if digitBounded(text, m[0], m[1]) && bankCardValid(digitsOf(raw)) {
+				mixedLuhnCards = append(mixedLuhnCards, [2]int{m[0], m[1]})
+			}
+			continue
+		}
+		if digitBounded(text, m[0], m[1]) && bankCardValid(digitsOf(raw)) {
 			add(m[0], m[1], "bank_card", "[BANK_CARD]")
 		}
 	}
@@ -209,6 +220,16 @@ func detectIntlPII(text string) []span {
 	}
 	for _, m := range rePhoneNANP.FindAllStringIndex(text, -1) {
 		raw := text[m[0]:m[1]]
+		inMixedCard := false
+		for _, card := range mixedLuhnCards {
+			if m[0] >= card[0] && m[1] <= card[1] {
+				inMixedCard = true
+				break
+			}
+		}
+		if inMixedCard {
+			continue
+		}
 		// Bare 10-digit runs are usually IDs or timestamps; require formatting.
 		if digitBounded(text, m[0], m[1]) && (strings.ContainsAny(raw, " .-()") || raw[0] == '+') {
 			add(m[0], m[1], "phone", "[PHONE]")

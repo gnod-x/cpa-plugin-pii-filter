@@ -6,6 +6,7 @@ package filter
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 )
@@ -31,6 +32,7 @@ type Result struct {
 type Config struct {
 	Replacement       string
 	ReplacementLabels map[string]string
+	AllowedIPs        []string
 }
 
 // span 是各检测层内部产出的区间。
@@ -45,6 +47,7 @@ type Filter struct {
 	secrets           *secretDetector
 	replacement       string
 	replacementLabels map[string]string
+	allowedIPs        map[netip.Addr]bool
 }
 
 // New 创建一个 Filter。gitleaksTOML 为 gitleaks 规则文件路径；
@@ -79,7 +82,15 @@ func New(gitleaksTOML string, cfg Config) (*Filter, error) {
 	for _, label := range labels {
 		sd.redactedLabels[normalizeRedactedLabel(label)] = true
 	}
-	return &Filter{secrets: sd, replacement: cfg.Replacement, replacementLabels: labels}, nil
+	allowedIPs := make(map[netip.Addr]bool, len(cfg.AllowedIPs))
+	for _, value := range cfg.AllowedIPs {
+		addr, err := netip.ParseAddr(value)
+		if err != nil {
+			return nil, fmt.Errorf("allowed_ips requires exact IP addresses")
+		}
+		allowedIPs[addr.Unmap()] = true
+	}
+	return &Filter{secrets: sd, replacement: cfg.Replacement, replacementLabels: labels, allowedIPs: allowedIPs}, nil
 }
 
 // Stats 返回已加载的规则数，以及因语法不兼容被跳过的规则数。
@@ -89,16 +100,26 @@ func (f *Filter) Stats() (rules, skipped int) {
 
 // Redact 检测并脱敏文本。并发安全。
 func (f *Filter) Redact(text string) Result {
+	return f.render(text, f.detect(text), false)
+}
+
+func (f *Filter) detect(text string) []span {
 	var spans []span
-	spans = append(spans, detectPII(text)...)        // 结构化 PII
+	for _, s := range detectPII(text) {
+		if s.entityType == "ip" {
+			if addr, err := netip.ParseAddr(text[s.start:s.end]); err == nil && f.allowedIPs[addr.Unmap()] {
+				continue
+			}
+		}
+		spans = append(spans, s)
+	}
 	spans = append(spans, f.secrets.detect(text)...) // 密钥 / 凭证
 
-	merged := mergeSpans(spans)
-	return f.render(text, merged)
+	return mergeSpans(spans)
 }
 
 // render 单遍重建文本与实体；merged 已按起点升序且互不重叠。
-func (f *Filter) render(text string, merged []span) Result {
+func (f *Filter) render(text string, merged []span, diff bool) Result {
 	if len(merged) == 0 {
 		return Result{Redacted: text, Entities: []Entity{}}
 	}
@@ -116,7 +137,11 @@ func (f *Filter) render(text string, merged []span) Result {
 			}
 		}
 		b.WriteString(text[prev:s.start])
-		b.WriteString(label)
+		if diff {
+			writeDiffReplacement(&b, text[s.start:s.end], label)
+		} else {
+			b.WriteString(label)
+		}
 		entities[i] = Entity{Type: s.entityType, Start: s.start, End: s.end, Text: text[s.start:s.end]}
 		prev = s.end
 	}
@@ -133,8 +158,8 @@ func (f *Filter) render(text string, merged []span) Result {
 	}
 }
 
-// mergeSpans 丢弃无效与重叠区间：按起点升序、同起点取更长者，
-// 贪心保留互不重叠的区间。原地压缩调用方的内部切片，避免复制候选区间。
+// mergeSpans unions overlaps so one detector cannot leave another detector's
+// credential suffix exposed. Secret labels take precedence over PII labels.
 func mergeSpans(spans []span) []span {
 	valid := spans[:0]
 	for _, s := range spans {
@@ -149,11 +174,15 @@ func mergeSpans(spans []span) []span {
 		return valid[i].end > valid[j].end
 	})
 	merged := valid[:0]
-	lastEnd := -1
 	for _, s := range valid {
-		if s.start >= lastEnd {
+		if len(merged) == 0 || s.start >= merged[len(merged)-1].end {
 			merged = append(merged, s)
-			lastEnd = s.end
+		} else {
+			last := &merged[len(merged)-1]
+			last.end = max(last.end, s.end)
+			if s.entityType == "secret" {
+				last.entityType, last.defaultLabel = s.entityType, s.defaultLabel
+			}
 		}
 	}
 	return merged

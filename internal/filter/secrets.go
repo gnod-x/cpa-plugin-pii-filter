@@ -17,9 +17,19 @@ const (
 // 上下文型口令：藏在句子里的密码/token，如「我的密码是 hunter2」「api_key: xxx」。
 // Spanish and English phrasing is covered too: "password is X", "mi contraseña es X",
 // "la clave: X", "PIN: 1234".
+const codeInterpolation = `\{[A-Za-z_][A-Za-z0-9_.\[\]'"]*\}`
+
 var reContextSecret = regexp.MustCompile(
 	`(?i)(密码|口令|密钥|password|passwd|passphrase|pwd|secret|token|api[_\s-]?key|contraseña|contrasena|clave(?:\s+de\s+acceso)?|\bpin\b)` +
-		`\s*(?:是|为|:|：|=|\s(?:is|es|era|was)\s)\s*['"]?([^\s'"，。；;,]{4,})`)
+		`['"]?\s*(?:是|为|:|：|=|\s(?:is|es|era|was)\s)\s*("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|` + codeInterpolation + `[^\s'"&，。；;,]*|[^\s'"&，。；;,]{4,})`)
+
+var reExplicitAuthorization = regexp.MustCompile(`(?i)(?:\bauthorization["']?\s*:\s*["']?(?:basic|token|hmac|ntlm)|\bbearer)\s+([^\s"',;]+)`)
+
+var reShortPIN = regexp.MustCompile(`(?i)\bpin\b["']?\s*[:=：]\s*["']?([0-9]{3})\b`)
+
+// These are references to local credentials, not the credential values. Keep
+// the expression intact so redaction does not turn safe code into broken code.
+var reCredentialReference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|(?:os\.environ(?:\.get)?|os\.getenv|process\.env|Path)\s*(?:\[\s*["'][A-Za-z0-9_./~\-]+["']\s*\]|\(\s*["'][A-Za-z0-9_./~\-]+["']\s*\)|\.[A-Za-z_][A-Za-z0-9_]*)`)
 
 // Words that follow "password:" in docs and forms but are not credentials.
 var contextSecretStopwords = map[string]bool{
@@ -29,10 +39,15 @@ var contextSecretStopwords = map[string]bool{
 	"invalid": true, "wrong": true, "correct": true, "obligatorio": true, "obligatoria": true,
 	"opcional": true, "ninguno": true, "ninguna": true, "vacío": true, "vacio": true,
 	"incorrecta": true, "correcta": true, "inválida": true, "invalida": true,
+	"str": true, "bytes": true, "int": true, "bool": true, "float": true, "any": true,
+	"object": true, "dict": true, "list": true, "tuple": true, "set": true,
+	"number": true, "boolean": true, "unknown": true, "never": true, "void": true,
 }
 
 // 高熵兜底：抓不匹配任何已知格式的随机串。
 var reEntropyToken = regexp.MustCompile(`[A-Za-z0-9+/=_\-]{20,}`)
+
+var reSecretAssignmentName = regexp.MustCompile(`(?i)^(?:(?:api|access|auth)[_-]?(?:key|token)|password|passwd|pwd|secret|token)(?:[_-][A-Za-z0-9_-]+)?$`)
 
 // 密钥语义关键词。命中表示候选串身处"明显在谈密钥"的上下文里，
 // 保留 entropyMin；不命中则用 entropyMinStrict 收紧阈值。
@@ -63,7 +78,7 @@ const assignmentChars = " \t\r\n=:'\""
 // Post validators —— 命中后再过一遍"明显不是密钥"的形态识别，命中即放过。
 var (
 	// 模板变量：{{ X }} / ${X} / %{X} / <X>。覆盖 helm/handlebars/sh/Go template/Jinja。
-	reTemplateVar = regexp.MustCompile(`^(?:\{\{[^{}]+\}\}|\$\{[^{}]+\}|%\{[^{}]+\}|<[^<>]+>)$`)
+	reTemplateVar = regexp.MustCompile(`^(?:\{\{[^{}]+\}\}|\$\{[^{}]+\}|%\{[^{}]+\}|<[^<>]+>|` + codeInterpolation + `)$`)
 	// 标准 UUID（带横线）。
 	reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	// 纯 hex（搭配长度判断 md5/sha1/sha256）。
@@ -93,8 +108,8 @@ func looksLikeURLMatch(s string) bool {
 	return reHostPortPrefix.MatchString(s)
 }
 
-// 常见占位符词。Route 1 / Route 2 命中的"value"含这些词时跳过 —— 占位符不是真值。
-// 子串匹配理论上会误放含同名子串的真密钥（如 "...TODO..."），但概率极低。
+// Placeholder exemptions match complete names only. Embedded or appended
+// placeholder words never exempt an otherwise explicit credential value.
 var commonPlaceholders = []string{
 	"REPLACE_ME", "REPLACE_THIS", "REPLACE_WITH",
 	"YOUR_KEY", "YOUR_TOKEN", "YOUR_SECRET", "YOUR_API_KEY", "YOUR_PASSWORD",
@@ -107,7 +122,7 @@ var commonPlaceholders = []string{
 func isLikelyPlaceholder(s string) bool {
 	upper := strings.ToUpper(s)
 	for _, p := range commonPlaceholders {
-		if strings.Contains(upper, p) {
+		if upper == p {
 			return true
 		}
 	}
@@ -126,6 +141,55 @@ type secretRule struct {
 	keywords    []string // 已小写；空表示该规则总是参与
 	entropy     float64
 	secretGroup int
+	allowlists  []secretAllowlist
+}
+
+type secretAllowlist struct {
+	matchTarget   bool
+	requireBoth   bool
+	wholeStopword bool
+	regexes       []*regexp.Regexp
+	stopwords     []string
+}
+
+func (a secretAllowlist) allows(secret, match string) bool {
+	target := secret
+	if a.matchTarget {
+		target = match
+	}
+	regexHit := false
+	for _, re := range a.regexes {
+		if re.MatchString(target) {
+			regexHit = true
+			break
+		}
+	}
+	if regexHit && !a.requireBoth {
+		return true
+	}
+	stopwordHit := false
+	if len(a.stopwords) > 0 {
+		lower := strings.ToLower(secret)
+		for _, word := range a.stopwords {
+			if lower == word || (!a.wholeStopword && strings.Contains(lower, word)) {
+				stopwordHit = true
+				break
+			}
+		}
+	}
+	if a.requireBoth {
+		return regexHit && stopwordHit
+	}
+	return stopwordHit
+}
+
+func (r *secretRule) allowed(secret, match string) bool {
+	for _, allowlist := range r.allowlists {
+		if allowlist.allows(secret, match) {
+			return true
+		}
+	}
+	return false
 }
 
 type secretDetector struct {
@@ -151,15 +215,69 @@ func secretValueEnd(text string, start, end int) int {
 	return start + len(strings.TrimRight(text[start:end], ".!?！？:："))
 }
 
-// gitleaks.toml 的最小结构；未知字段（allowlist 等）会被忽略。
+// Only rule-level exemptions are used. Repository-wide exemptions can hide
+// credentials in test fixtures or other text that the gateway must redact.
 type tomlConfig struct {
 	Rules []struct {
-		ID          string   `toml:"id"`
-		Regex       string   `toml:"regex"`
-		Keywords    []string `toml:"keywords"`
-		Entropy     float64  `toml:"entropy"`
-		SecretGroup int      `toml:"secretGroup"`
+		ID          string          `toml:"id"`
+		Regex       string          `toml:"regex"`
+		Keywords    []string        `toml:"keywords"`
+		Entropy     float64         `toml:"entropy"`
+		SecretGroup int             `toml:"secretGroup"`
+		Allowlists  []tomlAllowlist `toml:"allowlists"`
 	} `toml:"rules"`
+}
+
+type tomlAllowlist struct {
+	RegexTarget string   `toml:"regexTarget"`
+	Regexes     []string `toml:"regexes"`
+	Stopwords   []string `toml:"stopwords"`
+	Condition   string   `toml:"condition"`
+	Paths       []string `toml:"paths"`
+	Commits     []string `toml:"commits"`
+}
+
+func compileAllowlists(ruleID string, entries []tomlAllowlist) []secretAllowlist {
+	var lists []secretAllowlist
+	for _, entry := range entries {
+		switch entry.RegexTarget {
+		case "", "secret", "match":
+		default:
+			continue
+		}
+		and := strings.EqualFold(entry.Condition, "AND")
+		// The gateway has no trustworthy matching path or commit.
+		if and && (len(entry.Paths) != 0 || len(entry.Commits) != 0) {
+			continue
+		}
+		list := secretAllowlist{
+			matchTarget: entry.RegexTarget == "match",
+			requireBoth: and && len(entry.Regexes) > 0 && len(entry.Stopwords) > 0,
+			// Ordinary words can occur inside arbitrary credential values.
+			// In particular, "example" appears in AWS-shaped credentials
+			// covered by the gateway's fail-closed regression tests.
+			wholeStopword: ruleID == "generic-api-key",
+		}
+		for _, pattern := range entry.Regexes {
+			// A credential-shaped AWS access ID still requires redaction
+			// when its suffix happens to look like a documentation example.
+			if ruleID == "aws-access-token" && pattern == ".+EXAMPLE$" {
+				continue
+			}
+			if re, err := regexp.Compile(pattern); err == nil {
+				list.regexes = append(list.regexes, re)
+			}
+		}
+		for _, word := range entry.Stopwords {
+			if word != "" {
+				list.stopwords = append(list.stopwords, strings.ToLower(word))
+			}
+		}
+		if len(list.regexes) > 0 || len(list.stopwords) > 0 {
+			lists = append(lists, list)
+		}
+	}
+	return lists
 }
 
 func newSecretDetector(tomlPath string) (*secretDetector, error) {
@@ -185,7 +303,7 @@ func newSecretDetector(tomlPath string) (*secretDetector, error) {
 		for i, k := range r.Keywords {
 			kws[i] = strings.ToLower(k)
 		}
-		sd.rules = append(sd.rules, secretRule{r.ID, re, kws, r.Entropy, r.SecretGroup})
+		sd.rules = append(sd.rules, secretRule{r.ID, re, kws, r.Entropy, r.SecretGroup, compileAllowlists(r.ID, r.Allowlists)})
 	}
 	if len(sd.rules) == 0 {
 		sd.loadBuiltin()
@@ -205,10 +323,10 @@ func (sd *secretDetector) loadBuiltin() {
 		{"google-api-key", `AIza[0-9A-Za-z_-]{35}`, []string{"aiza"}},
 		{"slack-token", `xox[baprs]-[0-9A-Za-z-]{10,}`, []string{"xox"}},
 		{"jwt", `eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`, []string{"eyj"}},
-		{"private-key", `-----BEGIN[A-Z ]*PRIVATE KEY-----`, []string{"private key"}},
+		{"private-key", `-----BEGIN[A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----)?`, []string{"private key"}},
 	}
 	for _, b := range builtin {
-		sd.rules = append(sd.rules, secretRule{b.id, regexp.MustCompile(b.pat), b.kws, 0, 0})
+		sd.rules = append(sd.rules, secretRule{id: b.id, re: regexp.MustCompile(b.pat), keywords: b.kws})
 	}
 }
 
@@ -216,6 +334,24 @@ func (sd *secretDetector) loadBuiltin() {
 func (sd *secretDetector) detect(text string) []span {
 	var spans []span
 	low := strings.ToLower(text)
+	protected := reCredentialReference.FindAllStringIndex(text, -1)
+	isProtected := func(start, end int) bool {
+		for _, p := range protected {
+			if start >= p[0] && end <= p[1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range reExplicitAuthorization.FindAllStringSubmatchIndex(text, -1) {
+		start, end := m[2], m[3]
+		if !isProtected(start, end) && !sd.redactedLabels[normalizeRedactedLabel(text[start:end])] {
+			spans = append(spans, span{start, end, "secret", "[SECRET]"})
+		}
+	}
+	for _, m := range reShortPIN.FindAllStringSubmatchIndex(text, -1) {
+		spans = append(spans, span{m[2], m[3], "secret", "[SECRET]"})
+	}
 
 	// gitleaks 规则：关键词预筛 —— 只对命中关键词的规则跑正则
 	for i := range sd.rules {
@@ -237,7 +373,7 @@ func (sd *secretDetector) detect(text string) []span {
 					}
 				}
 			}
-			if s < 0 || s >= e {
+			if s < 0 || s >= e || isProtected(s, e) {
 				continue
 			}
 			e = secretValueEnd(text, s, e)
@@ -252,7 +388,8 @@ func (sd *secretDetector) detect(text string) []span {
 			// 注意：不能用 Route 3 的 isOnPathOrURLBoundary，那会误杀 AWS Secret Access Key
 			// （含 base64 的 / 字符）这类合法但带斜杠的密钥。
 			cand := text[s:e]
-			if looksLikeURLMatch(cand) || looksLikeURLMatch(text[m[0]:m[1]]) ||
+			if r.allowed(cand, text[m[0]:m[1]]) ||
+				looksLikeURLMatch(cand) || looksLikeURLMatch(text[m[0]:m[1]]) ||
 				isTemplateVar(cand) || isHexHash(cand) || isUUID(cand) ||
 				isBusinessIDAssignment(cand) ||
 				isLikelyPlaceholder(cand) || hasJSONNoise(cand) {
@@ -264,9 +401,19 @@ func (sd *secretDetector) detect(text string) []span {
 	// 上下文口令：只脱掉 value（第 2 个分组）
 	for _, m := range reContextSecret.FindAllStringSubmatchIndex(text, -1) {
 		if len(m) >= 6 && m[4] >= 0 {
+			if strings.EqualFold(text[m[2]:m[3]], "pwd") &&
+				(strings.HasSuffix(text[:m[2]], "$") || strings.HasSuffix(text[:m[2]], "${")) {
+				continue
+			}
 			start, end := m[4], m[5]
-			end = secretValueEnd(text, start, end)
-			if start == end {
+			if text[start] == '"' || text[start] == '\'' {
+				start++
+				end--
+			} else {
+				end = secretValueEnd(text, start, end)
+				end = start + unquotedSecretEnd(text[start:end])
+			}
+			if start == end || isProtected(start, end) {
 				continue
 			}
 			value := text[start:end]
@@ -290,6 +437,15 @@ func (sd *secretDetector) detect(text string) []span {
 	for _, m := range reEntropyToken.FindAllStringIndex(text, -1) {
 		s, e := m[0], m[1]
 		cand := text[s:e]
+		// The entropy alphabet includes '=' for base64 padding. When it also
+		// captures a credential assignment name, redact only the value.
+		if eq := strings.IndexByte(cand, '='); eq > 0 && eq+1 < len(cand) && reSecretAssignmentName.MatchString(cand[:eq]) {
+			s += eq + 1
+			cand = text[s:e]
+		}
+		if isProtected(s, e) {
+			continue
+		}
 
 		strong := hasStrongSecretContext(text, s, e)
 		// 强上下文（Bearer / token= 等）凌驾于路径检查：避免 Bearer abc/xyz== 被路径规则误放
@@ -309,6 +465,33 @@ func (sd *secretDetector) detect(text string) []span {
 		}
 	}
 	return spans
+}
+
+// unquotedSecretEnd excludes trailing delimiters that close surrounding code.
+// Matching pairs inside the value and interior punctuation stay in the span.
+func unquotedSecretEnd(value string) int {
+	if len(value) == 0 || !strings.ContainsRune(")]}", rune(value[len(value)-1])) {
+		return len(value)
+	}
+	var closers []byte
+	end := 0
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '(':
+			closers = append(closers, ')')
+		case '[':
+			closers = append(closers, ']')
+		case '{':
+			closers = append(closers, '}')
+		case ')', ']', '}':
+			if n := len(closers); n == 0 || closers[n-1] != value[i] {
+				continue
+			}
+			closers = closers[:len(closers)-1]
+		}
+		end = i + 1
+	}
+	return end
 }
 
 // isOnPathOrURLBoundary 判断 [start,end) 是否处于路径 / URL / 哈希等"非密钥"上下文。
@@ -381,7 +564,7 @@ func hasStrongSecretContext(text string, start, end int) bool {
 	return true
 }
 
-// isTemplateVar 识别模板占位符：{{...}} / ${...} / %{...} / <...>。
+// isTemplateVar recognizes template placeholders and plain code interpolation.
 func isTemplateVar(s string) bool { return reTemplateVar.MatchString(s) }
 
 // isHexHash 识别 md5(32) / sha1(40) / sha256(64) 长度的纯 hex 串。

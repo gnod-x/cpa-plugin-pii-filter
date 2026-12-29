@@ -19,6 +19,9 @@ type privacyFilterConfig struct {
 	GitleaksTOML      string            `yaml:"gitleaks_toml"`
 	SkipModels        []string          `yaml:"skip_models"`
 	SkipFormats       []string          `yaml:"skip_formats"`
+	AllowedIPs        []string          `yaml:"allowed_ips"`
+	MemoryLimitMiB    int               `yaml:"memory_limit_mib"`
+	RedactToolData    bool              `yaml:"redact_tool_data"`
 	Replacement       string            `yaml:"replacement"`
 	ReplacementLabels map[string]string `yaml:"replacement_labels"`
 }
@@ -74,6 +77,9 @@ func (cfg *privacyFilterConfig) UnmarshalYAML(node *yaml.Node) error {
 		GitleaksTOML      string            `yaml:"gitleaks_toml"`
 		SkipModels        []string          `yaml:"skip_models"`
 		SkipFormats       []string          `yaml:"skip_formats"`
+		AllowedIPs        []string          `yaml:"allowed_ips"`
+		MemoryLimitMiB    int               `yaml:"memory_limit_mib"`
+		RedactToolData    bool              `yaml:"redact_tool_data"`
 		Replacement       replacementLabel  `yaml:"replacement"`
 		ReplacementLabels replacementLabels `yaml:"replacement_labels"`
 	}
@@ -84,6 +90,9 @@ func (cfg *privacyFilterConfig) UnmarshalYAML(node *yaml.Node) error {
 		GitleaksTOML:      values.GitleaksTOML,
 		SkipModels:        values.SkipModels,
 		SkipFormats:       values.SkipFormats,
+		AllowedIPs:        values.AllowedIPs,
+		MemoryLimitMiB:    values.MemoryLimitMiB,
+		RedactToolData:    values.RedactToolData,
 		Replacement:       string(values.Replacement),
 		ReplacementLabels: map[string]string(values.ReplacementLabels),
 	}
@@ -100,6 +109,9 @@ func parseConfig(raw []byte) (privacyFilterConfig, error) {
 		if err := yaml.Unmarshal(raw, &cfg); err != nil {
 			return cfg, fmt.Errorf("invalid pii-filter config: %w", err)
 		}
+	}
+	if cfg.MemoryLimitMiB < 0 || cfg.MemoryLimitMiB > 4096 {
+		return cfg, fmt.Errorf("memory_limit_mib must be between 0 and 4096")
 	}
 	return cfg, nil
 }
@@ -181,6 +193,7 @@ func newFilter(baseDir string, cfg privacyFilterConfig) (*filter.Filter, error) 
 	f, err := filter.New(tomlPath, filter.Config{
 		Replacement:       cfg.Replacement,
 		ReplacementLabels: cfg.ReplacementLabels,
+		AllowedIPs:        cfg.AllowedIPs,
 	})
 	if err != nil {
 		source := "embedded rules"

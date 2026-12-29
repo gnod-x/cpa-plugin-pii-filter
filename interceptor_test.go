@@ -493,7 +493,7 @@ replacement_labels:
   bank_card: '[BANK_CARD]'
   ip: '[IP]'
 `)
-	body := []byte(`{"input":"raw [邮箱]; test@example.com; 13800138000; 11010519900307743X; 4111111111111111; 192.168.1.1; AKIAIOSFODNN7EXAMPLE"}`)
+	body := []byte(`{"input":"raw [邮箱]; test@example.com; 13800138000; 110105199003077438; 4111111111111111; 192.168.1.1; AKIAIOSFODNN7EXAMPLE"}`)
 	req := pluginapi.RequestInterceptRequest{Body: body}
 	before, err := interceptor.InterceptRequestBeforeAuth(nil, req)
 	if err != nil {
